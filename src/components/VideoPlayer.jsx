@@ -14,7 +14,7 @@ import {
   SkipForward,
   Download,
 } from 'lucide-react';
-import { formatTime, clamp } from '../lib/format';
+import { formatTime, clamp, SKIP_INTRO_TARGET } from '../lib/format';
 import { triggerDownload } from '../lib/download';
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -33,6 +33,11 @@ const CONTROLS_HIDE_MS = 2800;
  *      proxy's single-file /download endpoint (Content-Disposition attachment)
  *  - onDownload: optional callback fired when a download is kicked off
  *      (e.g. to toast "download started")
+ *  - onDownloadError: optional callback fired when a download fails
+ *      (e.g. to toast an error). Receives HTTP status (number) or null.
+ *  - upNext: { label: string, onSelect: () => void } | null.
+ *      When present, after the video ends a 10-second countdown overlay
+ *      lets the user jump straight to the next episode/movie.
  *
  * All handler state flows through refs so keyboard/gesture listeners never
  * suffer stale closures (a bug class in the v1 player).
@@ -46,6 +51,8 @@ export default function VideoPlayer({
   hls = false,
   downloadUrl,
   onDownload,
+  onDownloadError,
+  upNext = null,
 }) {
   const videoRef = useRef(null);
   const containerRef = useRef(null);
@@ -54,6 +61,8 @@ export default function VideoPlayer({
   const progressThrottle = useRef(0);
   const resumed = useRef(false);
   const hlsRef = useRef(null);
+  const upNextTimer = useRef(null);
+  const upNextFired = useRef(false);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -68,6 +77,7 @@ export default function VideoPlayer({
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
   const [ripple, setRipple] = useState(null); // 'left' | 'right' | 'play' | 'pause'
   const [playbackError, setPlaybackError] = useState(false);
+  const [upNextCountdown, setUpNextCountdown] = useState(null);
 
   // Live mirrors for event listeners (no stale closures).
   // Written in an effect so render never reads/writes the ref.
@@ -162,6 +172,19 @@ export default function VideoPlayer({
 
   useEffect(() => () => clearTimeout(hideTimer.current), []);
 
+  /* ---------------- up-next cleanup ---------------- */
+
+  useEffect(() => {
+    upNextFired.current = false;
+    return () => {
+      if (upNextTimer.current) {
+        clearInterval(upNextTimer.current);
+        upNextTimer.current = null;
+      }
+      setUpNextCountdown(null);
+    };
+  }, [upNext]);
+
   /* ---------------- playback ---------------- */
 
   const flashRipple = useCallback((kind) => {
@@ -192,6 +215,49 @@ export default function VideoPlayer({
     },
     [showControls]
   );
+
+  /* ---------------- media session ---------------- */
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return undefined;
+    const ms = navigator.mediaSession;
+    if (title) {
+      ms.metadata = new window.MediaMetadata({
+        title,
+        artist: 'FreakyMustard',
+        album: 'FreakyMustard',
+        artwork: poster ? [{ src: poster, sizes: '512x512', type: 'image/png' }] : [],
+      });
+    }
+    try {
+      ms.setActionHandler('play', () => {
+        videoRef.current?.play().catch(() => {});
+      });
+      ms.setActionHandler('pause', () => {
+        videoRef.current?.pause();
+      });
+      ms.setActionHandler('seekbackward', () => skip(-10));
+      ms.setActionHandler('seekforward', () => skip(10));
+      ms.setActionHandler('previoustrack', () => {
+        const v = videoRef.current;
+        if (v) v.currentTime = 0;
+      });
+    } catch {
+      /* partial browser support */
+    }
+    return () => {
+      ms.metadata = null;
+      try {
+        ms.setActionHandler('play', null);
+        ms.setActionHandler('pause', null);
+        ms.setActionHandler('seekbackward', null);
+        ms.setActionHandler('seekforward', null);
+        ms.setActionHandler('previoustrack', null);
+      } catch {
+        /* partial browser support */
+      }
+    };
+  }, [title, poster, skip]);
 
   /* ---------------- volume ---------------- */
 
@@ -251,8 +317,8 @@ export default function VideoPlayer({
   const handleDownloadClick = useCallback(() => {
     if (!downloadUrl) return;
     showControls();
-    triggerDownload(downloadUrl, { onStarted: onDownload });
-  }, [downloadUrl, onDownload, showControls]);
+    triggerDownload(downloadUrl, { onStarted: onDownload, onError: onDownloadError });
+  }, [downloadUrl, onDownload, onDownloadError, showControls]);
 
   /* ---------------- speed ---------------- */
 
@@ -406,6 +472,20 @@ export default function VideoPlayer({
           setIsPlaying(false);
           setControlsVisible(true);
           onProgress?.(duration, duration);
+          if (upNext?.onSelect && !upNextFired.current) {
+            setUpNextCountdown(10);
+            upNextFired.current = true;
+            let count = 10;
+            upNextTimer.current = setInterval(() => {
+              count = upNextTick(count);
+              setUpNextCountdown(count);
+              if (count <= 0) {
+                clearInterval(upNextTimer.current);
+                upNextTimer.current = null;
+                upNext.onSelect();
+              }
+            }, 1000);
+          }
         }}
         onError={() => setPlaybackError(true)}
       />
@@ -595,19 +675,55 @@ export default function VideoPlayer({
         </div>
       </div>
 
-      {/* Skip intro (10s–90s window) */}
-      {isPlaying && currentTime > 10 && currentTime < 90 && (
+      {/* Skip intro (10s–SKIP_INTRO_TARGET window) */}
+      {isPlaying && currentTime > 10 && currentTime < SKIP_INTRO_TARGET && (
         <button
           onClick={() => {
-            skip(90 - currentTime + 10);
+            skip(SKIP_INTRO_TARGET - currentTime);
           }}
           className="absolute bottom-20 right-4 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white text-black text-xs font-black hover:bg-slate-200 transition-all shadow-card animate-fade-in-up cursor-pointer"
         >
           <SkipForward size={14} /> Skip Intro
         </button>
       )}
+
+      {/* Up Next countdown overlay */}
+      {upNextCountdown !== null && upNext && (
+        <div className="absolute bottom-24 right-4 z-50 bg-ink-900/95 border border-white/10 rounded-2xl p-4 shadow-card animate-fade-in-up">
+          <p className="text-[11px] uppercase tracking-wider text-slate-400 mb-1">
+            Up Next in <span aria-live="polite">{upNextCountdown}s</span>
+          </p>
+          <p className="text-sm font-bold text-white line-clamp-2 max-w-[220px] mb-3">
+            {upNext.label}
+          </p>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={upNext.onSelect}
+              className="bg-white text-black rounded-lg px-4 py-2 text-xs font-bold cursor-pointer"
+            >
+              ▶ Play now
+            </button>
+            <button
+              onClick={() => {
+                clearInterval(upNextTimer.current);
+                upNextTimer.current = null;
+                setUpNextCountdown(null);
+              }}
+              className="text-slate-400 hover:text-white text-xs font-bold cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
+}
+
+/** Pure helper: decrement a countdown (never goes below 0). */
+// eslint-disable-next-line react-refresh/only-export-components
+export function upNextTick(count) {
+  return count > 0 ? count - 1 : 0;
 }
 
 function Ripple({ side, label, icon }) {
