@@ -20,6 +20,30 @@ const resolutionOf = (label) => {
 };
 
 /**
+ * Derive quality chips from FILE rows when the movie exposes a single
+ * quality folder (the common Moviesda layout: one "Original HD" folder
+ * containing 360p/720p/1080p encodes). Keeps only plausible video files,
+ * labels each by its embedded resolution token, dedupes + sorts desc.
+ * Returns [] when fewer than two distinct resolutions exist.
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- pure helpers are unit-tested straight from this file
+export function qualitiesFromFiles(files) {
+  const candidates = (Array.isArray(files) ? files : []).filter(
+    (f) => f?.name?.length > 3 && !/sample/i.test(f.name)
+  );
+  const seen = new Map();
+  for (const file of candidates) {
+    const res = resolutionOf(file.name);
+    if (res === null) continue;
+    const label = `${res}p`;
+    if (!seen.has(label)) seen.set(label, { label, link: file.link });
+  }
+  // A single resolution is no "choice" — the picker hides below two chips.
+  if (seen.size < 2) return [];
+  return sortQualities([...seen.values()]).filter((q) => q.link);
+}
+
+/**
  * Sort quality entries by extracted resolution number (desc); entries without
  * a resolution go LAST, stably. Dedupes by label keeping the first occurrence.
  * Returns a new array; accepts {label} objects or bare strings.

@@ -2,7 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Share2, Film, BadgeCheck, Download } from 'lucide-react';
 import { getAutoStream, getQualities, getFilesForQuality, getStreamForFile } from '../api/tamilApi';
-import QualityPicker, { qualityLabel, sortQualities } from '../components/QualityPicker';
+import QualityPicker, {
+  qualityLabel,
+  sortQualities,
+  qualitiesFromFiles,
+} from '../components/QualityPicker';
 import { useApp } from '../context/AppContext';
 import { usePageMeta } from '../hooks';
 import { cleanTitle } from '../lib/format';
@@ -106,6 +110,21 @@ export default function WatchTamil() {
           setQualities(
             sortQualities(rows.map((q) => ({ label: qualityLabel(q.name), link: q.link })))
           );
+          // Common Moviesda layout: ONE quality folder ("Original HD") that
+          // holds several resolution encodes. /details alone can't offer a
+          // choice then — look inside the folder and derive 360p/720p/1080p
+          // chips from the file names instead.
+          if (rows.length <= 1 && rows[0]?.link) {
+            try {
+              const files = await getFilesForQuality(rows[0].link, controller.signal);
+              const derived = qualitiesFromFiles(files);
+              if (!controller.signal.aborted && derived.length >= 2) {
+                setQualities(derived);
+              }
+            } catch {
+              /* folder unreadable — picker stays as-is */
+            }
+          }
         }
       } catch {
         /* no quality list — the picker simply stays hidden */

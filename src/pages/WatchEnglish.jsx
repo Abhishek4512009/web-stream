@@ -93,12 +93,25 @@ export default function WatchEnglish() {
   );
 
   // A series id opened under the movies route (e.g. stale links) must land on
-  // the series watch page — the movie endpoint returns an unrelated title.
+  // the series watch page. Our MOVIE endpoint happily returns an unrelated
+  // film for any id and always echoes type:"movie", so it cannot be trusted;
+  // the SERIES endpoint is honest — 404 for movie ids, full metadata for
+  // series ids. Probing it also warms the HTTP-layer cache for the redirect
+  // target, so the series page renders instantly after navigation.
   useEffect(() => {
-    if (type === 'movies' && details?.type === 'series') {
-      navigate(`/watch/english/series/${id}`, { replace: true });
-    }
-  }, [type, details, id, navigate]);
+    if (type !== 'movies' || !id || !id.startsWith('tt')) return undefined;
+    const controller = new AbortController();
+    getDetails('series', id, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted && data?.type === 'series') {
+          navigate(`/watch/english/series/${id}`, { replace: true });
+        }
+      })
+      .catch(() => {
+        /* 404 = genuinely a movie; nothing to do */
+      });
+    return () => controller.abort();
+  }, [type, id, navigate]);
 
   // Pop-up defence while a player is mounted.
   useEffect(() => installPopupGuard(), []);
