@@ -7,6 +7,7 @@ import {
   isTamilNavigationItem,
   watchLinkFor,
   ratingColor,
+  SKIP_INTRO_TARGET,
 } from '../lib/format';
 
 describe('cleanTitle', () => {
@@ -90,5 +91,11 @@ describe('ratingColor', () => {
     expect(ratingColor('7.0')).toContain('amber');
     expect(ratingColor('5.0')).toContain('orange');
     expect(ratingColor('n/a')).toContain('slate');
+  });
+});
+
+describe('SKIP_INTRO_TARGET', () => {
+  it('equals 90', () => {
+    expect(SKIP_INTRO_TARGET).toBe(90);
   });
 });
