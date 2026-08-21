@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { AppProvider } from '../context/AppContext';
+import HeroBanner from '../components/HeroBanner';
 import PosterCard from '../components/PosterCard';
 import Badge from '../components/ui/Badge';
 import SectionHeader from '../components/SectionHeader';
@@ -79,5 +81,56 @@ describe('EmptyState', () => {
     render(<EmptyState title="Nothing here" message="Try again later" />);
     expect(screen.getByText('Nothing here')).toBeInTheDocument();
     expect(screen.getByText('Try again later')).toBeInTheDocument();
+  });
+});
+
+describe('HeroBanner', () => {
+  it('routes a series item to /watch/english/series/ even when type=movies', () => {
+    render(
+      <MemoryRouter>
+        <AppProvider>
+          <HeroBanner
+            movies={[
+              {
+                id: 'tt7366338',
+                type: 'series',
+                title: 'House of the Dragon',
+                backdrop: 'https://x/b.jpg',
+              },
+            ]}
+            type="movies"
+          />
+        </AppProvider>
+      </MemoryRouter>
+    );
+    const link = screen.getByRole('link', { name: /watch now/i });
+    expect(link).toHaveAttribute('href', '/watch/english/series/tt7366338');
+  });
+
+  it('shows sr-only h1 and logo img when a logo is provided', () => {
+    const { container } = render(
+      <MemoryRouter>
+        <AppProvider>
+          <HeroBanner
+            movies={[
+              {
+                id: 'tt7366338',
+                type: 'series',
+                title: 'House of the Dragon',
+                backdrop: 'https://x/b.jpg',
+                logo: 'https://x/logo',
+              },
+            ]}
+            type="movies"
+          />
+        </AppProvider>
+      </MemoryRouter>
+    );
+    // sr-only h1 is present for a11y
+    const h1 = screen.getByRole('heading', { level: 1 });
+    expect(h1).toHaveClass('sr-only');
+    // logo img is rendered
+    const logoImg = container.querySelector('img[src="https://x/logo"]');
+    expect(logoImg).toBeInTheDocument();
   });
 });

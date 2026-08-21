@@ -50,8 +50,13 @@ export default function Home() {
         setEnglishTrending(engResults.slice(0, 14));
         setSeriesTrending(seriesResults.slice(0, 14));
 
-        // Hero: interleave the best-looking entries (need backdrops).
-        const heroPool = [...engResults.slice(0, 4), ...seriesResults.slice(0, 3)];
+        // Hero: interleave the best-looking entries (need backdrops). Tag each
+        // entry with its true type BEFORE filtering — HeroBanner routes on
+        // item.type, and a series tagged 'movies' would hit the wrong endpoint.
+        const heroPool = [
+          ...engResults.slice(0, 4).map((m) => ({ ...m, type: 'movies' })),
+          ...seriesResults.slice(0, 3).map((m) => ({ ...m, type: 'series' })),
+        ];
         setHeroMovies(heroPool.filter((m) => m.backdrop).slice(0, 6));
 
         // Tamil latest (depends on years list).

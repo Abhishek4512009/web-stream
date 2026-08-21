@@ -8,6 +8,25 @@ import Badge from './ui/Badge';
 const ROTATE_MS = 8000;
 
 /**
+ * Remote title-logo image. Holds `failed` state internally and returns `null`
+ * on img error so broken logos degrade silently to the plain-text heading
+ * rendered by the parent.
+ */
+function LogoImg({ src, alt, className }) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) return null;
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="eager"
+      className={className}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+/**
  * Cinematic hero with auto-rotating slides, backdrop crossfade,
  * watchlist toggle and watch CTA.
  */
@@ -50,7 +69,9 @@ export default function HeroBanner({ movies = [], type = 'movies' }) {
   const movie = slides[index];
   const movieId = movie.id || movie.link;
   const isAdded = isInWatchlist(movieId);
-  const link = watchLinkFor(movie, type);
+  // Belt-and-braces: watchLinkFor already prefers item.type, but we pass
+  // movie.type || type explicitly as a second signal.
+  const link = watchLinkFor(movie, movie.type || type);
   const title = cleanTitle(movie.title);
 
   const toggleWatchlist = () => {
@@ -107,9 +128,21 @@ export default function HeroBanner({ movies = [], type = 'movies' }) {
       {/* Content */}
       <div className="absolute bottom-[14%] md:bottom-[18%] left-4 md:left-12 right-4 max-w-2xl space-y-4 md:space-y-5 z-10">
         <div key={movieId} className="space-y-4 md:space-y-5 animate-fade-in-up">
-          <h1 className="text-3xl md:text-6xl font-black text-white drop-shadow-2xl tracking-tight line-clamp-2 leading-[1.05] font-display">
-            {title}
-          </h1>
+          {/* Title: logo replaces the visible heading; sr-only h1 stays for a11y */}
+          {movie.logo ? (
+            <>
+              <h1 className="sr-only">{title}</h1>
+              <LogoImg
+                src={movie.logo}
+                alt=""
+                className="max-h-24 md:max-h-32 w-auto object-contain drop-shadow-2xl"
+              />
+            </>
+          ) : (
+            <h1 className="text-3xl md:text-6xl font-black text-white drop-shadow-2xl tracking-tight line-clamp-2 leading-[1.05] font-display">
+              {title}
+            </h1>
+          )}
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs md:text-sm text-slate-300 font-semibold">
             {movie.rating && (
