@@ -298,7 +298,13 @@ export default function WatchTamilSeries() {
                 <ErrorState
                   compact
                   message={error}
-                  onRetry={() => selectEpisode(selectedEpisode)}
+                  onRetry={() => {
+                    // The error may come from the seasons loader (no episode
+                    // selected yet) — selectEpisode(null) would crash on
+                    // ep.link. Reload re-runs the whole page load instead.
+                    if (selectedEpisode) selectEpisode(selectedEpisode);
+                    else window.location.reload();
+                  }}
                 />
               </div>
             ) : streamUrl ? (

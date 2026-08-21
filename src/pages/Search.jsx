@@ -46,6 +46,11 @@ export default function SearchPage() {
   const runSearch = useCallback(async (q) => {
     const clean = q.trim();
     if (clean.length < 2) {
+      // Also cancel any in-flight search and drop the spinner — otherwise
+      // clearing the box leaves skeletons up until the orphan settles, and
+      // the abandoned query's results repopulate state afterwards.
+      abortRef.current?.abort();
+      setLoading(false);
       setEngMovies([]);
       setEngSeries([]);
       setTamilMovies([]);

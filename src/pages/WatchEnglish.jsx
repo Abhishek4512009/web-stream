@@ -191,6 +191,10 @@ export default function WatchEnglish() {
       controller.signal
     )
       .then((data) => {
+        // Episode may have changed while this resolve was in flight —
+        // .catch/.finally guard on abort, this must too, or a stale episode's
+        // sources land after the new episode's reset.
+        if (controller.signal.aborted) return;
         const sources = data?.sources || [];
         setDirectSources(sources);
         // Only auto-default to Direct if it resolved fast enough that the

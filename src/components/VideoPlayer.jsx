@@ -114,13 +114,30 @@ export default function VideoPlayer({
         hlsRef.current = instance;
         instance.loadSource(src);
         instance.attachMedia(video);
+        // Recovery attempts are capped: a dead manifest or expired signed
+        // token fires fatal NETWORK_ERRORs forever, and an uncapped
+        // startLoad() loop spins forever on a black screen with the error
+        // UI unreachable.
+        let networkRetries = 0;
+        let mediaRetries = 0;
         instance.on(Hls.Events.ERROR, (_evt, data) => {
           if (!data.fatal) return;
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            // Transient CDN hiccup — hls.js can recover in place.
-            instance.startLoad();
+            if (networkRetries < 3) {
+              networkRetries += 1;
+              instance.startLoad();
+            } else if (!destroyed) {
+              instance.destroy();
+              setPlaybackError(true);
+            }
           } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-            instance.recoverMediaError();
+            if (mediaRetries < 1) {
+              mediaRetries += 1;
+              instance.recoverMediaError();
+            } else if (!destroyed) {
+              instance.destroy();
+              setPlaybackError(true);
+            }
           } else if (!destroyed) {
             setPlaybackError(true);
           }
@@ -174,6 +191,20 @@ export default function VideoPlayer({
 
   /* ---------------- up-next cleanup ---------------- */
 
+  // Live mirror so the ended-handler and countdown tick always call the
+  // latest onSelect without re-arming effects on parent re-renders.
+  const upNextRef = useRef(upNext);
+  useEffect(() => {
+    upNextRef.current = upNext;
+  }, [upNext]);
+
+  // Key the reset off a stable primitive (the label), NOT the prop object:
+  // parents build `upNext` inline, so its identity changes on every render.
+  // Keying on the object tore down a running countdown (clearInterval +
+  // reset) whenever the parent re-rendered mid-countdown — e.g. the
+  // saveProgress() context update fired inside onEnded — which made
+  // auto-advance flash and cancel itself before the first tick.
+  const upNextKey = upNext?.label ?? '';
   useEffect(() => {
     upNextFired.current = false;
     return () => {
@@ -183,7 +214,16 @@ export default function VideoPlayer({
       }
       setUpNextCountdown(null);
     };
-  }, [upNext]);
+  }, [upNextKey]);
+
+  // Shared teardown for "Play now" / "Cancel" / effect cleanup.
+  const cancelUpNext = useCallback(() => {
+    if (upNextTimer.current) {
+      clearInterval(upNextTimer.current);
+      upNextTimer.current = null;
+    }
+    setUpNextCountdown(null);
+  }, []);
 
   /* ---------------- playback ---------------- */
 
@@ -226,7 +266,15 @@ export default function VideoPlayer({
         title,
         artist: 'FreakyMustard',
         album: 'FreakyMustard',
-        artwork: poster ? [{ src: poster, sizes: '512x512', type: 'image/png' }] : [],
+        artwork: poster
+          ? [
+              {
+                src: poster,
+                sizes: '512x512',
+                type: /\.png(\?|$)/i.test(poster) ? 'image/png' : 'image/jpeg',
+              },
+            ]
+          : [],
       });
     }
     try {
@@ -472,7 +520,8 @@ export default function VideoPlayer({
           setIsPlaying(false);
           setControlsVisible(true);
           onProgress?.(duration, duration);
-          if (upNext?.onSelect && !upNextFired.current) {
+          const next = upNextRef.current;
+          if (next?.onSelect && !upNextFired.current) {
             setUpNextCountdown(10);
             upNextFired.current = true;
             let count = 10;
@@ -482,7 +531,10 @@ export default function VideoPlayer({
               if (count <= 0) {
                 clearInterval(upNextTimer.current);
                 upNextTimer.current = null;
-                upNext.onSelect();
+                // Hide the overlay even if the parent keeps this player
+                // mounted past onSelect.
+                setUpNextCountdown(null);
+                upNextRef.current?.onSelect?.();
               }
             }, 1000);
           }
@@ -698,17 +750,18 @@ export default function VideoPlayer({
           </p>
           <div className="flex items-center gap-3">
             <button
-              onClick={upNext.onSelect}
+              onClick={() => {
+                // Stop the countdown before navigating, or the interval
+                // fires onSelect a second time if this player stays mounted.
+                cancelUpNext();
+                upNextRef.current?.onSelect?.();
+              }}
               className="bg-white text-black rounded-lg px-4 py-2 text-xs font-bold cursor-pointer"
             >
               ▶ Play now
             </button>
             <button
-              onClick={() => {
-                clearInterval(upNextTimer.current);
-                upNextTimer.current = null;
-                setUpNextCountdown(null);
-              }}
+              onClick={cancelUpNext}
               className="text-slate-400 hover:text-white text-xs font-bold cursor-pointer"
             >
               Cancel
