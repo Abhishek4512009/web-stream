@@ -49,7 +49,10 @@ export function watchLinkFor(item, type = 'movies') {
       item.kind === 'series' || type === 'tamil-series' ? '/watch/tamil-series' : '/watch/tamil';
     return `${base}/${encodeURIComponent(item.link)}?title=${encodeURIComponent(item.title || '')}`;
   }
-  return `/watch/english/${type}/${item?.id}`;
+  // An explicit item.type wins over the caller default — a series item passed
+  // with the generic 'movies' type must still route to the series watch page.
+  const effectiveType = item?.type === 'series' ? 'series' : item?.type || type;
+  return `/watch/english/${effectiveType}/${item?.id}`;
 }
 
 /** Deterministic pseudo-rating color for badges. */

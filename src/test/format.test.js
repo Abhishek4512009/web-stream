@@ -72,6 +72,16 @@ describe('watchLinkFor', () => {
   it('builds english links from .id items', () => {
     expect(watchLinkFor({ id: 'tt123' }, 'series')).toBe('/watch/english/series/tt123');
   });
+  it('item.type=series wins over the movies default (hero bug regression)', () => {
+    expect(watchLinkFor({ id: 'tt7366338', type: 'series' }, 'movies')).toBe(
+      '/watch/english/series/tt7366338'
+    );
+  });
+  it('item.type=movies stays a movie link even when type=series', () => {
+    expect(watchLinkFor({ id: 'tt123', type: 'movies' }, 'series')).toBe(
+      '/watch/english/movies/tt123'
+    );
+  });
 });
 
 describe('ratingColor', () => {
