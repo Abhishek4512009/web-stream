@@ -43,41 +43,37 @@ export default function SearchPage() {
   const inputRef = useRef(null);
   const abortRef = useRef(null);
 
-  const runSearch = useCallback(
-    async (q) => {
-      const clean = q.trim();
-      if (clean.length < 2) {
-        setEngMovies([]);
-        setEngSeries([]);
-        setTamilMovies([]);
-        setSearched(false);
-        return;
-      }
+  const runSearch = useCallback(async (q) => {
+    const clean = q.trim();
+    if (clean.length < 2) {
+      setEngMovies([]);
+      setEngSeries([]);
+      setTamilMovies([]);
+      setSearched(false);
+      return;
+    }
 
-      // Cancel any previous in-flight search.
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
+    // Cancel any previous in-flight search.
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
-      setLoading(true);
-      setSearched(true);
-      addRecentSearch(clean);
+    setLoading(true);
+    setSearched(true);
 
-      const [moviesRes, seriesRes, tamilRes] = await Promise.allSettled([
-        searchContent('movies', clean, controller.signal),
-        searchContent('series', clean, controller.signal),
-        searchMovies(clean, controller.signal),
-      ]);
+    const [moviesRes, seriesRes, tamilRes] = await Promise.allSettled([
+      searchContent('movies', clean, controller.signal),
+      searchContent('series', clean, controller.signal),
+      searchMovies(clean, controller.signal),
+    ]);
 
-      if (controller.signal.aborted) return;
+    if (controller.signal.aborted) return;
 
-      setEngMovies(moviesRes.status === 'fulfilled' ? moviesRes.value?.results || [] : []);
-      setEngSeries(seriesRes.status === 'fulfilled' ? seriesRes.value?.results || [] : []);
-      setTamilMovies(tamilRes.status === 'fulfilled' ? tamilRes.value || [] : []);
-      setLoading(false);
-    },
-    [addRecentSearch]
-  );
+    setEngMovies(moviesRes.status === 'fulfilled' ? moviesRes.value?.results || [] : []);
+    setEngSeries(seriesRes.status === 'fulfilled' ? seriesRes.value?.results || [] : []);
+    setTamilMovies(tamilRes.status === 'fulfilled' ? tamilRes.value || [] : []);
+    setLoading(false);
+  }, []);
 
   // Live debounced search + URL sync
   useEffect(() => {
@@ -133,6 +129,9 @@ export default function SearchPage() {
             placeholder="Search English movies, series, Tamil movies…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && query.trim().length >= 2) addRecentSearch(query.trim());
+            }}
             className="w-full bg-ink-800/90 border border-ink-700 text-white rounded-2xl py-3.5 pl-12 pr-12 text-sm md:text-base placeholder:text-slate-500 focus:outline-none focus:border-brand-500/60 focus:ring-2 focus:ring-brand-500/20 transition-all"
           />
           {query && (
@@ -165,7 +164,12 @@ export default function SearchPage() {
 
       {/* Results */}
       {!loading && searched && (
-        <div className="space-y-10 max-w-6xl mx-auto">
+        <div
+          className="space-y-10 max-w-6xl mx-auto"
+          onClickCapture={() => {
+            if (searched && debounced.trim().length >= 2) addRecentSearch(debounced.trim());
+          }}
+        >
           {totalResults === 0 ? (
             <EmptyState
               title={`No results for "${debounced.trim()}"`}

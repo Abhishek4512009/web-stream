@@ -2,6 +2,9 @@
  * Formatting & content helpers shared across the app.
  */
 
+/** Seconds at which the Skip Intro button lands. */
+export const SKIP_INTRO_TARGET = 90;
+
 /** Strip trailing "(2024)" year suffixes from scraped titles. */
 export function cleanTitle(title = '') {
   return title.replace(/\s*\(\d{4}\)\s*$/, '').trim();

@@ -43,7 +43,10 @@ function cacheSet(url, data) {
   cache.set(url, { data, expires: Date.now() + CACHE_TTL });
 }
 
-/** Drop cached entries (e.g. pull-to-refresh semantics). */
+/**
+ * Drop cached entries (e.g. pull-to-refresh semantics).
+ * @internal production code never calls this; kept as the HTTP-layer test reset helper.
+ */
 export function invalidateCache(prefix = '') {
   for (const key of [...cache.keys()]) {
     if (!prefix || key.startsWith(prefix)) cache.delete(key);

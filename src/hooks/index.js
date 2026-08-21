@@ -81,20 +81,3 @@ export function usePageMeta(title, description) {
     }
   }, [title, description]);
 }
-
-/** Track viewport width bucket for responsive decisions without re-render storms. */
-export function useMediaQuery(query) {
-  const [matches, setMatches] = useState(() =>
-    typeof window !== 'undefined' ? window.matchMedia(query).matches : false
-  );
-  useEffect(() => {
-    const mql = window.matchMedia(query);
-    const onChange = (e) => setMatches(e.matches);
-    mql.addEventListener('change', onChange);
-    // Sync initial value in case it changed between render and effect.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setMatches(mql.matches);
-    return () => mql.removeEventListener('change', onChange);
-  }, [query]);
-  return matches;
-}
