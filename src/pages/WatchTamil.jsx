@@ -1,7 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Share2, Film, BadgeCheck, Download } from 'lucide-react';
-import { getAutoStream } from '../api/tamilApi';
+import { getAutoStream, getQualities, getFilesForQuality, getStreamForFile } from '../api/tamilApi';
+import QualityPicker, {
+  qualityLabel,
+  sortQualities,
+  qualitiesFromFiles,
+} from '../components/QualityPicker';
 import { useApp } from '../context/AppContext';
 import { usePageMeta } from '../hooks';
 import { cleanTitle } from '../lib/format';
@@ -15,7 +20,9 @@ import { ErrorState } from '../components/ui/States';
  * Tamil watch page.
  * Resolves the best-quality direct stream from the backend, plays it in
  * the custom player, and saves REAL progress (seconds watched / duration)
- * so Continue Watching can resume from the right position.
+ * so Continue Watching can resume from the right position. Quality variants
+ * (/details -> /files -> /stream) let the user switch resolution without
+ * losing their place.
  */
 export default function WatchTamil() {
   const { encodedUrl } = useParams();
@@ -27,10 +34,21 @@ export default function WatchTamil() {
   const [streamUrl, setStreamUrl] = useState(null);
   const [downloadUrl, setDownloadUrl] = useState(null);
   const [quality, setQuality] = useState('');
+  const [serverLabel, setServerLabel] = useState('');
+  const [filename, setFilename] = useState('');
   const [poster, setPoster] = useState(null);
   const [desc, setDesc] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+
+  // Quality picker state: sorted variant list + which one the user picked.
+  const [qualities, setQualities] = useState([]);
+  const [pickedQuality, setPickedQuality] = useState('');
+  const [switching, setSwitching] = useState(false);
+  // Remembers the live playback position so a quality swap resumes in place.
+  const lastPosRef = useRef(0);
+  // Poster URL that failed to load (hidden instead of showing a broken img).
+  const [brokenPoster, setBrokenPoster] = useState(null);
 
   const itemId = encodeURIComponent(decodeURIComponent(encodedUrl));
   const watchLink = `/watch/tamil/${itemId}?title=${encodeURIComponent(rawTitle)}`;
@@ -64,6 +82,8 @@ export default function WatchTamil() {
         // Signed relay link served by our backend (resumable attachment).
         setDownloadUrl(result.download_url || null);
         setQuality(result.quality || '');
+        setServerLabel(result.server_label || '');
+        setFilename(result.filename || '');
         setPoster(result.poster || null);
         setDesc(result.desc || '');
 
@@ -81,6 +101,34 @@ export default function WatchTamil() {
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
+
+      // Quality variants are a nice-to-have: resolve them alongside the
+      // stream but never fail the page when /details hiccups.
+      try {
+        const rows = await getQualities(link, controller.signal);
+        if (!controller.signal.aborted && Array.isArray(rows)) {
+          setQualities(
+            sortQualities(rows.map((q) => ({ label: qualityLabel(q.name), link: q.link })))
+          );
+          // Common Moviesda layout: ONE quality folder ("Original HD") that
+          // holds several resolution encodes. /details alone can't offer a
+          // choice then — look inside the folder and derive 360p/720p/1080p
+          // chips from the file names instead.
+          if (rows.length <= 1 && rows[0]?.link) {
+            try {
+              const files = await getFilesForQuality(rows[0].link, controller.signal);
+              const derived = qualitiesFromFiles(files);
+              if (!controller.signal.aborted && derived.length >= 2) {
+                setQualities(derived);
+              }
+            } catch {
+              /* folder unreadable — picker stays as-is */
+            }
+          }
+        }
+      } catch {
+        /* no quality list — the picker simply stays hidden */
+      }
     };
 
     resolve();
@@ -91,6 +139,7 @@ export default function WatchTamil() {
   // Real progress: throttled by the player (~5s), saved with position.
   const handleProgress = useCallback(
     (seconds, duration) => {
+      lastPosRef.current = seconds;
       if (!duration || duration <= 0) return;
       const pct = Math.round((seconds / duration) * 100);
       saveProgress({
@@ -107,6 +156,51 @@ export default function WatchTamil() {
     [itemId, rawTitle, poster, watchLink, saveProgress]
   );
 
+  /**
+   * Quality switch: /details link -> /files (filter nav/sample junk) ->
+   * /stream. Swapping src remounts VideoPlayer via key={streamUrl}, so we
+   * snapshot the current position into resumeAt first to keep playback
+   * continuous.
+   */
+  const selectQuality = async (label, link) => {
+    if (switching || !link) return;
+    setSwitching(true);
+    try {
+      const files = await getFilesForQuality(link);
+      // /files rows are contaminated with single-letter A–Z navigation rows
+      // and 'sample' rips — keep plausible video files only.
+      const candidates = (Array.isArray(files) ? files : []).filter(
+        (f) => f.name?.length > 3 && !/sample/i.test(f.name)
+      );
+      if (!candidates.length) throw new Error('No usable file for this quality.');
+      // Prefer the richest encode; ties keep their upstream order.
+      const rank = (name) => {
+        const n = name.toLowerCase();
+        if (n.includes('1080')) return 0;
+        if (n.includes('720')) return 1;
+        if (n.includes('640')) return 2;
+        if (n.includes('480')) return 3;
+        if (n.includes('original')) return 4;
+        if (n.includes('hd')) return 5;
+        return 6;
+      };
+      candidates.sort((a, b) => rank(a.name) - rank(b.name));
+
+      const res = await getStreamForFile(candidates[0].link);
+      // Remember where the user is BEFORE swapping src so playback continues
+      // from the current position after the remount.
+      setResumeAt(lastPosRef.current);
+      setStreamUrl(res.stream_url);
+      setDownloadUrl(res.download_url || null);
+      setServerLabel(res.server_label || '');
+      setPickedQuality(label);
+    } catch {
+      showToast('Could not switch quality — staying on the current stream.', 'error');
+    } finally {
+      setSwitching(false);
+    }
+  };
+
   const handleShare = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
@@ -119,6 +213,24 @@ export default function WatchTamil() {
   const handleDownloadStart = () => {
     showToast('Download started — the FreakyMustard server is fetching the video.', 'success');
   };
+
+  const handleDownloadError = () => {
+    showToast(
+      'Download failed — the stream link may have expired. Reload the page and try again.',
+      'error'
+    );
+  };
+
+  // Active chip: what the user picked, else the auto-stream's own quality.
+  const activeQuality =
+    pickedQuality ||
+    qualities.find((q) => q.label && (quality || '').toLowerCase().includes(q.label.toLowerCase()))
+      ?.label ||
+    quality;
+  const pickerEntries = qualities.map((q) => ({
+    ...q,
+    active: !!activeQuality && q.label === activeQuality,
+  }));
 
   return (
     <div className="min-h-screen bg-ink-950 flex flex-col">
@@ -198,6 +310,7 @@ export default function WatchTamil() {
             </div>
           ) : streamUrl ? (
             <VideoPlayer
+              key={streamUrl}
               src={streamUrl}
               poster={poster}
               title={title}
@@ -205,17 +318,15 @@ export default function WatchTamil() {
               onProgress={handleProgress}
               downloadUrl={downloadUrl}
               onDownload={handleDownloadStart}
+              onDownloadError={handleDownloadError}
             />
           ) : null}
         </div>
 
-        {/* Description */}
-        {desc && (
-          <div className="mt-6 bg-ink-900/70 border border-ink-700/60 rounded-2xl p-5 md:p-6 mb-10">
-            <h2 className="text-sm font-bold text-slate-300 uppercase tracking-wider mb-2">
-              Synopsis
-            </h2>
-            <p className="text-sm text-slate-300 leading-relaxed">{desc}</p>
+        {/* Quality picker */}
+        {!loading && !error && (
+          <div className="mt-4">
+            <QualityPicker qualities={pickerEntries} onSelect={selectQuality} loading={switching} />
           </div>
         )}
 
@@ -254,6 +365,43 @@ export default function WatchTamil() {
           </div>
         )}
       </div>
+
+      {/* About card */}
+      {(desc || poster || quality) && (
+        <section className="mt-6 mb-10 max-w-[1400px] w-full mx-auto px-4 md:px-10">
+          <div className="bg-ink-900/70 border border-ink-700/60 rounded-2xl p-5 md:p-6">
+            <h2 className="text-sm font-bold text-slate-300 uppercase tracking-wider mb-3">
+              About
+            </h2>
+            <div className="flex gap-5">
+              {poster && brokenPoster !== poster && (
+                <img
+                  src={poster}
+                  alt={`${title} poster`}
+                  onError={() => setBrokenPoster(poster)}
+                  className="hidden sm:block w-24 shrink-0 aspect-[2/3] object-cover rounded-xl border border-ink-700"
+                />
+              )}
+              <div className="min-w-0">
+                {desc && <p className="text-sm text-slate-300 leading-relaxed mb-3">{desc}</p>}
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                  {activeQuality && (
+                    <Badge tone="success">
+                      <BadgeCheck size={11} /> {activeQuality}
+                    </Badge>
+                  )}
+                  {serverLabel && <Badge tone="neutral">{serverLabel}</Badge>}
+                  {filename && (
+                    <span className="truncate max-w-full font-mono text-[11px] text-slate-500">
+                      {filename}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

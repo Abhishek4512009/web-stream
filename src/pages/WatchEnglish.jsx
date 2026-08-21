@@ -27,6 +27,24 @@ import { PageLoader } from '../components/ui/Skeleton';
 import { ErrorState, EmptyState } from '../components/ui/States';
 
 /**
+ * Remote title-logo image. Holds `failed` state internally and returns `null`
+ * on img error so broken logos degrade silently to the plain-text heading.
+ */
+function LogoImg({ src, alt, className }) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) return null;
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="eager"
+      className={className}
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
+/**
  * English watch page (movie or series).
  *
  * Playback sources, in priority order:
@@ -73,6 +91,27 @@ export default function WatchEnglish() {
   usePageMeta(
     details ? `${cleanTitle(details.title)} — FreakyMustard` : 'Watching — FreakyMustard'
   );
+
+  // A series id opened under the movies route (e.g. stale links) must land on
+  // the series watch page. Our MOVIE endpoint happily returns an unrelated
+  // film for any id and always echoes type:"movie", so it cannot be trusted;
+  // the SERIES endpoint is honest — 404 for movie ids, full metadata for
+  // series ids. Probing it also warms the HTTP-layer cache for the redirect
+  // target, so the series page renders instantly after navigation.
+  useEffect(() => {
+    if (type !== 'movies' || !id || !id.startsWith('tt')) return undefined;
+    const controller = new AbortController();
+    getDetails('series', id, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted && data?.type === 'series') {
+          navigate(`/watch/english/series/${id}`, { replace: true });
+        }
+      })
+      .catch(() => {
+        /* 404 = genuinely a movie; nothing to do */
+      });
+    return () => controller.abort();
+  }, [type, id, navigate]);
 
   // Pop-up defence while a player is mounted.
   useEffect(() => installPopupGuard(), []);
@@ -152,6 +191,10 @@ export default function WatchEnglish() {
       controller.signal
     )
       .then((data) => {
+        // Episode may have changed while this resolve was in flight —
+        // .catch/.finally guard on abort, this must too, or a stale episode's
+        // sources land after the new episode's reset.
+        if (controller.signal.aborted) return;
         const sources = data?.sources || [];
         setDirectSources(sources);
         // Only auto-default to Direct if it resolved fast enough that the
@@ -205,6 +248,17 @@ export default function WatchEnglish() {
         : [],
     [type, details, selectedSeason]
   );
+
+  // Up Next: the episode following the currently selected one (same season).
+  // null on the last episode — never autoplay past the end of the season.
+  const nextEpisode = useMemo(() => {
+    if (type !== 'series' || !selectedEpisode) return null;
+    const idx = seasonEpisodes.findIndex(
+      (ep) => ep.episode === selectedEpisode.episode && ep.season === selectedEpisode.season
+    );
+    if (idx === -1 || idx + 1 >= seasonEpisodes.length) return null;
+    return seasonEpisodes[idx + 1];
+  }, [type, selectedEpisode, seasonEpisodes]);
 
   /**
    * Unified server list: FreakyMustard Direct (our ad-free HLS proxy) first,
@@ -303,6 +357,23 @@ export default function WatchEnglish() {
     showToast('Download started — the FreakyMustard server is assembling the video.', 'success');
   };
 
+  const handleDownloadError = () => {
+    showToast(
+      'Download failed — the stream link may have expired. Reload the page and try again.',
+      'error'
+    );
+  };
+
+  // Auto-advance target for the player's Up Next overlay (direct sources only;
+  // embed iframes end without a measurable 'ended' event we can hook).
+  const upNext =
+    nextEpisode && activeServer?.kind === 'direct'
+      ? {
+          label: `S${nextEpisode.season} E${nextEpisode.episode} · ${nextEpisode.title || ''}`,
+          onSelect: () => selectEpisode(nextEpisode),
+        }
+      : null;
+
   // Real progress reporting for the direct player (unlike embeds, we can
   // measure actual playback position here).
   const handleDirectProgress = (seconds, duration) => {
@@ -359,9 +430,20 @@ export default function WatchEnglish() {
             <ArrowLeft size={20} />
           </button>
           <div className="min-w-0">
-            <h1 className="text-xl md:text-2xl font-black text-white truncate font-display">
-              {title}
-            </h1>
+            {details.logo ? (
+              <>
+                <h1 className="sr-only">{title}</h1>
+                <LogoImg
+                  src={details.logo}
+                  alt=""
+                  className="max-h-12 md:max-h-14 w-auto object-contain drop-shadow-2xl"
+                />
+              </>
+            ) : (
+              <h1 className="text-xl md:text-2xl font-black text-white truncate font-display">
+                {title}
+              </h1>
+            )}
             <p className="text-xs md:text-sm text-slate-400 truncate">
               {details.year} {details.runtime && `· ${details.runtime}`}
               {details.rating && ` · ⭐ ${details.rating}`}
@@ -424,6 +506,8 @@ export default function WatchEnglish() {
                 onProgress={handleDirectProgress}
                 downloadUrl={downloadUrl}
                 onDownload={handleDownloadStart}
+                onDownloadError={handleDownloadError}
+                upNext={upNext}
               />
             ) : activeServer ? (
               <iframe
