@@ -174,6 +174,29 @@ export default function WatchTamilSeries() {
     showToast('Download started — the FreakyMustard server is fetching the episode.', 'success');
   };
 
+  const handleDownloadError = () => {
+    showToast(
+      'Download failed — the episode link may have expired. Pick the episode again.',
+      'error'
+    );
+  };
+
+  // Up Next: the next episode in the current season's list. null on the last
+  // episode — never autoplay past the end.
+  const nextEpisode = (() => {
+    if (!selectedEpisode) return null;
+    const idx = episodes.findIndex((ep) => ep.link === selectedEpisode.link);
+    if (idx === -1 || idx + 1 >= episodes.length) return null;
+    return episodes[idx + 1];
+  })();
+
+  const upNext = nextEpisode
+    ? {
+        label: `Episode ${nextEpisode.episode ?? ''} · ${nextEpisode.title || ''}`,
+        onSelect: () => selectEpisode(nextEpisode),
+      }
+    : null;
+
   return (
     <div className="min-h-screen pb-16">
       {/* Header */}
@@ -288,6 +311,8 @@ export default function WatchTamilSeries() {
                 onProgress={handleProgress}
                 downloadUrl={downloadUrl}
                 onDownload={handleDownloadStart}
+                onDownloadError={handleDownloadError}
+                upNext={upNext}
               />
             ) : (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-slate-500">
