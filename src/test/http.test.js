@@ -63,6 +63,50 @@ describe('fetchJson', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
+  it('one caller aborting does not kill the shared request for other callers', async () => {
+    // Regression: caller signals used to be chained into the shared fetch,
+    // so the first caller unmounting (StrictMode cleanup) aborted the
+    // request for everyone — "signal is aborted without reason".
+    let resolveFetch;
+    const mockFetch = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = () => resolve({ ok: true, json: async () => ({ shared: true }) });
+        })
+    );
+    vi.stubGlobal('fetch', mockFetch);
+
+    const aborter = new AbortController();
+    const a = fetchJson('https://api.test/shared', { retries: 0, signal: aborter.signal });
+    const b = fetchJson('https://api.test/shared', { retries: 0 });
+
+    aborter.abort(); // first caller unmounts
+    await expect(a).rejects.toThrow(); // its result is cancelled…
+    resolveFetch();
+    await vi.runAllTimersAsync();
+    await expect(b).resolves.toEqual({ shared: true }); // …but b still gets data
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('an aborted caller rejects even when the shared request succeeds', async () => {
+    let resolveFetch;
+    const mockFetch = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = () => resolve({ ok: true, json: async () => ({ late: true }) });
+        })
+    );
+    vi.stubGlobal('fetch', mockFetch);
+
+    const aborter = new AbortController();
+    const a = fetchJson('https://api.test/late-abort', { retries: 0, signal: aborter.signal });
+    const assertion = expect(a).rejects.toThrow();
+    resolveFetch();
+    aborter.abort();
+    await vi.runAllTimersAsync();
+    await assertion;
+  });
+
   it('retries on failure then succeeds', async () => {
     const mockFetch = vi
       .fn()

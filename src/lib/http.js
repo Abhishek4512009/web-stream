@@ -55,10 +55,17 @@ export function invalidateCache(prefix = '') {
 
 /**
  * Fetch JSON with timeout, retries and dedup.
+ *
+ * Dedup semantics: identical concurrent GETs share ONE network request.
+ * Caller abort signals never cancel the shared request — an aborted caller
+ * just gets an AbortError back while the fetch finishes for everyone else
+ * (and lands in the cache). This keeps StrictMode's double-effect mounts
+ * from poisoning first loads.
+ *
  * @param {string} url
  * @param {object} [options]
  * @param {number} [options.timeout]
- * @param {AbortSignal} [options.signal]
+ * @param {AbortSignal} [options.signal] only marks THIS caller's result as cancelled
  * @param {boolean} [options.cache] default true for GET
  * @param {number} [options.retries]
  */
@@ -81,15 +88,17 @@ export async function fetchJson(url, options = {}) {
   const attempt = async () => {
     let lastError;
     for (let i = 0; i <= retries; i++) {
+      // The internal controller serves the TIMEOUT only. Caller abort
+      // signals are deliberately NOT chained into it: the request is
+      // shared with every dedup'd caller of this URL, and letting one
+      // caller's unmount abort it killed the fetch for all of them
+      // (React StrictMode's mount → abort → remount cycle made every
+      // first page-load fail with "signal is aborted without reason").
+      // Callers that abort get a per-caller AbortError from the wrapper
+      // below, while the shared request completes in the background and
+      // warms the cache for the next caller.
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort('timeout'), timeout);
-
-      // Chain external abort signal into our controller
-      const onExternalAbort = () => controller.abort(signal?.reason);
-      if (signal) {
-        if (signal.aborted) controller.abort(signal.reason);
-        else signal.addEventListener('abort', onExternalAbort, { once: true });
-      }
 
       try {
         const res = await fetch(url, { signal: controller.signal });
@@ -105,15 +114,12 @@ export async function fetchJson(url, options = {}) {
         return data;
       } catch (err) {
         lastError = err;
-        const abortedByCaller = signal?.aborted;
-        if (abortedByCaller) throw err; // caller unmounted — don't retry
         if (i < retries) {
           // Cold start or transient failure — back off and retry.
           await sleep(RETRY_BASE_DELAY * (i + 1));
         }
       } finally {
         clearTimeout(timer);
-        if (signal) signal.removeEventListener('abort', onExternalAbort);
       }
     }
     throw normalizeError(lastError);
@@ -121,7 +127,37 @@ export async function fetchJson(url, options = {}) {
 
   const promise = attempt().finally(() => inflight.delete(url));
   inflight.set(url, promise);
-  return promise;
+
+  // Per-caller view: an aborted caller must see a rejection (its guards
+  // key off that) even though the shared request itself keeps running.
+  // The rejection is immediate — we race the caller's signal against the
+  // shared promise instead of waiting for the network to settle.
+  if (!signal) return promise;
+  const cancelled = () => {
+    const err = new Error('The request was cancelled.');
+    err.name = 'AbortError';
+    return err;
+  };
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(cancelled());
+      return;
+    }
+    const onAbort = () => reject(cancelled());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (data) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) reject(cancelled());
+        else resolve(data);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) reject(cancelled());
+        else reject(err);
+      }
+    );
+  });
 }
 
 function normalizeError(err) {
